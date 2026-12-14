@@ -27,6 +27,7 @@ def site(browser, tmp_path, report):
     data.mkdir()
     partial = report | {"date": "2026-12-11", "position": None, "tpex_limits": None, "ranks": None, "otc": None, "future_volume": None,
                         "flows": report["flows"] | {"option": None}}
+    report["ranks"]["value"][0] = ["台積電", None]
     report["twse_limits"]["up_names"][0] = "<img src=x onerror=alert(1)>"
     for r in (report, partial):
         (data / f"{r['date']}.json").write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
@@ -58,7 +59,7 @@ def site(browser, tmp_path, report):
 
 def test_latest_day(site):
     text = site().inner_text("main")
-    for s in ("37,028.17", "6,153.70 億", "62,657 口", "−5,094", "9.1 萬口", "減少 5,615 口", "力旺", "成交量前五名", "12/14"):
+    for s in ("37,028.17", "6,153.70 億", "62,657 口", "−5,094", "9.1 萬口", "減少 5,615 口", "力旺", "成交量前五名", "12/14", "台積電（不比價）"):
         assert s in text, s
     assert "<img src=x" in text  # 名稱當成純文字，不會變成標籤
     assert site.errors == []
@@ -69,7 +70,7 @@ def test_change_day(site):
     page.focus("select")
     page.keyboard.press("ArrowDown")
     page.wait_for_function("location.search === '?d=2026-12-11' && document.querySelector('main').dataset.ready === '2026-12-11'")
-    assert page.inner_text("main").count("還沒公布") >= 5
+    assert page.inner_text("main").count("還沒抓到") >= 5
     assert "null" not in page.inner_text("main") and "undefined" not in page.inner_text("main")
     page.go_back()
     page.wait_for_function("document.querySelector('main').dataset.ready === '2026-12-14'")
@@ -80,6 +81,7 @@ def test_change_day(site):
 def test_unknown_day_and_empty_site(site):
     assert "沒有這一天的日報" in site("?d=2020-01-01").inner_text("main")
     assert "沒有這一天的日報" in site("?d=../../x").inner_text("main")
+    assert "剛推播" in site("?d=2026-12-15").inner_text("main")  # 比最新一天還新：網頁還沒更新完
     (site.data / "index.json").write_text("[]")
     assert "還沒有日報" in site().inner_text("main")
     assert site.errors == []

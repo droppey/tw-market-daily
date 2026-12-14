@@ -78,3 +78,77 @@ def test_count_mismatch_drops_names(web):
 @pytest.mark.parametrize("day, closed", [((2027, 1, 1), True), ((2027, 2, 2), True), ((2027, 1, 4), False), ((2027, 2, 1), False), ((2027, 1, 5), False)])
 def test_holidays(web, day, closed):
     assert is_holiday(date(*day), web()) is closed
+
+
+def test_settlement_day_with_ex_dividend_limit_down(web):
+    """11/18 結算日：近月還是 11 月契約；力銘除權息又跌停，證交所的漲跌欄是 X。"""
+    report, _ = collect(date(2026, 11, 18), web(MI_INDEX="twse_market_20261118.json", futDataDown="taifex_price_20261118.csv"))
+    assert report["future"] == {"month": "202611", "price": 40025, "change": 14, "pct": 0.03}
+    assert report["taiex"] == {"price": 40194.91, "change": 102.8, "pct": 0.26}
+    assert report["twse_limits"]["down"] == 4 and len(report["twse_limits"]["down_names"]) == 4
+    assert "力銘" in report["twse_limits"]["down_names"]
+
+
+def test_crash_day(web):
+    report, _ = collect(date(2026, 11, 19), web(MI_INDEX="twse_market_20261119.json"))
+    assert report["taiex"] == {"price": 38426.89, "change": -1768.02, "pct": -4.4}
+    assert report["twse_limits"]["down"] == 128 and len(report["twse_limits"]["down_names"]) == 128
+
+
+def ticks(*rows):
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("Daily.csv", "\r\n".join(["成交日期,商品代號,到期月份(週別),成交時間,成交價格,成交數量(B+S)"] + [",".join(r) for r in rows]).encode("cp950"))
+    return out.getvalue()
+
+
+def test_future_volume_counts_only_day_session_of_near_month(web):
+    reply = ticks(("20261214", "TX", "202612", "084459", "1", "1000"), ("20261214", "TX", "202612", "084500", "1", "2"),
+                  ("20261214", "TX", "202612", "134500", "1", "4"), ("20261214", "TX", "202612", "134501", "1", "1000"),
+                  ("20261214", "TX", "202611W4", "100000", "1", "1000"), ("20261214", "TX", "202612/202701", "100000", "1", "1000"),
+                  ("20261214", "TX", "202701", "100000", "1", "1000"), ("20261214", "MTX", "202612", "100000", "1", "1000"),
+                  ("20261211", "TX", "202612", "100000", "1", "1000"))
+    assert collect(DAY, web(Dailydownload=reply))[0]["future_volume"] == 3
+
+
+def test_future_price_skips_untraded_weekly_and_night(web):
+    head = (FIXTURES / "taifex_price.csv").read_bytes().split(b"\r\n")[0].decode("cp950")
+
+    def row(month, price, volume, session):
+        return f"2026/12/14,TX,{month},1,1,1,{price},-5,-0.10%,{volume},1,1,1,1,1,1,,{session},,"
+    reply = "\r\n".join([head, row("202611", 1, 0, "一般"), row("202612", 2, 9, "盤後"), row("202612W3", 3, 9, "一般"),
+                         row("202612", 4, 9, "一般"), row("202701", 5, 9, "一般")]).encode("cp950")
+    assert collect(DAY, web(futDataDown=reply))[0]["future"] == {"month": "202612", "price": 4, "change": -5, "pct": -0.1}
+
+
+def test_turnover_before_the_close_is_rejected(web):
+    early = (FIXTURES / "mis_TSE.json").read_bytes().replace(b'"t":"13:33:00"', b'"t":"11:20:05"')
+    assert isinstance(collect(DAY, web(mis_ohlc_TSE=early))[1]["twse_turnover"], NoData)
+
+
+def test_slow_sites_cannot_use_up_the_whole_run(web, monkeypatch):
+    """每個網址都逾時的話，總時限一到就放棄剩下的，留時間給警告。"""
+    from daily import sources
+    clock, calls = [0], []
+    monkeypatch.setattr(sources.time, "monotonic", lambda: clock[0])
+
+    def get(url, form=None):
+        calls.append(url)
+        clock[0] += 102
+        raise TimeoutError
+    _, failures = collect(DAY, get)
+    assert len(failures) == 9 and not any(isinstance(e, NoData) for e in failures.values())
+    assert clock[0] <= 720 and "MI_INDEX" in calls[0]  # 加權指數最重要，要排第一個
+
+
+def test_ex_dividend_stock_has_no_direction(web):
+    """除權息當天證交所的漲跌欄是 X、價差 0.00，不能當成平盤。"""
+    import json
+    reply = json.loads((FIXTURES / "twse_market.json").read_bytes())
+    row = next(r for t in reply["tables"] if "每日收盤行情" in (t.get("title") or "") for r in t["data"] if r[0] == "2330")
+    row[9], row[10] = "<p>X</p>", "0.00"
+    report, _ = collect(DAY, web(MI_INDEX=json.dumps(reply).encode()))
+    assert report["ranks"]["value"][0] == ["台積電", None]
+    assert report["twse_limits"]["up_names"]  # 沒有鎖住漲跌停，不影響名單

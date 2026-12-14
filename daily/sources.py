@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import time
 import zipfile
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -15,6 +16,7 @@ TPEX = "https://www.tpex.org.tw/www/zh-tw/afterTrading"
 TAIFEX = "https://www.taifex.com.tw/cht/3"
 TICKS = "https://www.taifex.com.tw/file/taifex/Dailydownload/DailydownloadCSV"
 INVESTORS = ("外資及陸資", "投信", "自營商")  # 日報裡的固定順序
+TIME_LIMIT = 600  # 秒。三家網站都連不上時，要留時間推警告；daily.yml 的上限是 25 分鐘
 Get = Callable[..., bytes]
 
 
@@ -66,9 +68,9 @@ def limit(ref: Decimal, up: bool) -> Decimal:
     return (raw / tick).to_integral_value(ROUND_FLOOR if up else ROUND_CEILING) * tick
 
 
-def _limits(stocks: list[tuple[str, str, str, Decimal]], up: int, down: int) -> dict:
-    """stocks 是（代號, 名稱, 收盤, 漲跌）。家數用官方的；自己算的名單對不上官方家數，就不列名單。"""
-    names = {True: [], False: []}
+def _limits(stocks: list[tuple[str, str, str, Decimal]], up: int, down: int, names: dict[bool, list[str]]) -> dict:
+    """stocks 是（代號, 名稱, 收盤, 漲跌）。names 是不用算就知道的漲停（True）和跌停（False）。
+    家數用官方的；名單對不上官方家數，就不列名單。"""
     for code, name, close, change in stocks:
         if len(code) != 4 or code[0] == "0" or not change:  # 只算一般股票，不算 ETF、權證
             continue
@@ -86,20 +88,26 @@ def _twse_market(day: date, get: Get) -> dict:
     def find(title: str) -> list[dict]:
         return _rows(next(t for t in tables if title in (t.get("title") or "")))
 
-    def sign(r: dict) -> int:
+    def sign(r: dict) -> int | None:
+        if "X" in r["漲跌(+/-)"]:  # 不比價：除權息、新上市、恢復交易，沒有漲跌可看
+            return None
         return 1 if "red" in r["漲跌(+/-)"] else -1 if "green" in r["漲跌(+/-)"] else 0
 
     index = next(r for r in find("價格指數(臺灣證券交易所)") if r["指數"] == "發行量加權股價指數")
     quotes = find("每日收盤行情")
     up, down = (int(r["股票"].split("(")[1].rstrip(")").replace(",", "")) for r in find("漲跌證券數合計")[:2])
     stocks = [(r["證券代號"], r["證券名稱"], r["收盤價"], sign(r) * _n(r["漲跌價差"])) for r in quotes if sign(r)]
+    # 不比價的股票沒有參考價，改看收盤時是不是只剩一邊掛單
+    unpriced = [r for r in quotes if sign(r) is None and len(r["證券代號"]) == 4 and r["證券代號"][0] != "0"]
+    locked = {rising: [r["證券名稱"].strip() for r in unpriced if r[empty] == "--" and r[other] == r["收盤價"] != "--"]
+              for rising, empty, other in ((True, "最後揭示賣價", "最後揭示買價"), (False, "最後揭示買價", "最後揭示賣價"))}
 
     def top(column: str) -> list[list]:
         return [[r["證券名稱"].strip(), sign(r)] for r in sorted(quotes, key=lambda r: -_n(r[column]))[:5]]
 
     return {"taiex": {"price": float(_n(index["收盤指數"])), "change": float(sign(index) * _n(index["漲跌點數"])),
                       "pct": float(_n(index["漲跌百分比(%)"]))},
-            "twse_limits": _limits(stocks, up, down),
+            "twse_limits": _limits(stocks, up, down, locked),
             "ranks": {"value": top("成交金額"), "volume": top("成交股數")}}
 
 
@@ -127,7 +135,7 @@ def _tpex_market(day: date, get: Get) -> dict:
               if r["漲跌"].strip().lstrip("+-").replace(".", "").isdigit()]  # 沒成交是 ---，除權息是文字
     price, change = _n(s["收市指數"]), _n(s["指數漲跌"])
     return {"otc": {"price": float(price), "change": float(change), "pct": float(_rounded(change / (price - change) * 100, "0.01"))},
-            "tpex_limits": _limits(stocks, int(_n(s["漲停家數"])), int(_n(s["跌停家數"])))}
+            "tpex_limits": _limits(stocks, int(_n(s["漲停家數"])), int(_n(s["跌停家數"])), {True: [], False: []})}
 
 
 def _is_month(contract: str) -> bool:
@@ -182,9 +190,12 @@ def _option_flows(day: date, get: Get) -> dict:
 def collect(day: date, get: Get = net.get) -> tuple[dict, dict[str, Exception]]:
     """回傳日報和失敗的來源。抓不到的項目是 None，不影響其他項目。"""
     failures: dict[str, Exception] = {}
+    start = time.monotonic()
 
     def attempt(name: str, source: Callable, *args):
         try:
+            if time.monotonic() - start > TIME_LIMIT:
+                raise TimeoutError("前面的來源用完時間了")
             return source(*args, day, get)
         except Exception as e:  # 網站改版、斷線、沒資料，都只影響這一項
             failures[name] = e

@@ -8,7 +8,7 @@ import requests
 from playwright.sync_api import sync_playwright
 
 SITE = "https://droppey.github.io/tw-market-daily/"
-MISSING = "還沒公布"
+MISSING = "還沒抓到"  # 可能是還沒公布，也可能是網站壞了
 MAX_NAMES = 30  # 大跌日可能有幾百檔跌停，Discord 一則訊息最多 4,000 字
 WIDTH = 540  # 手機上會縮到約六成，所以圖上的字不能小於 18px
 
@@ -132,9 +132,11 @@ def _plain(name: str) -> str:
     return re.sub(r"([\\*_~`|<>\[\]])", r"\\\1", name)  # 例如「國巨*」，不跳脫會變成斜體
 
 
-def _names(title: str, names: list[str]) -> str:
-    if not names:
+def _names(title: str, count: int, names: list[str]) -> str:
+    if not count:
         return ""
+    if not names:
+        return f"\n{title}：名單跟官方家數對不上，不列"
     more = f" 等 {len(names)} 檔" if len(names) > MAX_NAMES else ""
     return f"\n{title}：{'、'.join(map(_plain, names[:MAX_NAMES]))}{more}"
 
@@ -143,7 +145,7 @@ def _limits(market: str, x: dict | None, with_names: bool) -> str:
     if not x:
         return f"**{market}漲跌停**　{MISSING}"
     text = f"**{market}　漲停 {x['up']} 家、跌停 {x['down']} 家**"
-    return text + _names("漲停", x["up_names"]) + _names("跌停", x["down_names"]) if with_names else text
+    return text + _names("漲停", x["up"], x["up_names"]) + _names("跌停", x["down"], x["down_names"]) if with_names else text
 
 
 def message(r: dict) -> dict:
@@ -153,7 +155,7 @@ def message(r: dict) -> dict:
 
     t = r["taiex"]
     if r["ranks"]:
-        ranks = "\n".join(f"**{title}前五名**\n" + "　".join(f"{arrow(v)} {_plain(n)}" for n, v in r["ranks"][key])
+        ranks = "\n".join(f"**{title}前五名**\n" + "　".join(f"{_plain(n)}（不比價）" if v is None else f"{arrow(v)} {_plain(n)}" for n, v in r["ranks"][key])
                           for title, key in (("成交值", "value"), ("成交量", "volume")))
     else:
         ranks = f"**成交排行**　{MISSING}"
@@ -186,6 +188,9 @@ def send(url: str, payload: dict, image: bytes | None) -> None:
             problem = f"Discord 回應 {r.status_code}"
             if r.status_code != 429 and r.status_code < 500:
                 break
+        except requests.ReadTimeout:
+            problem = "ReadTimeout"
+            break  # 可能已經送到了，馬上重送會變成好幾則
         except requests.RequestException as e:
             problem = type(e).__name__  # 例外的訊息裡有 webhook 網址，不能印
         time.sleep(wait)

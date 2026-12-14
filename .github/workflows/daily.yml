@@ -9,7 +9,7 @@ on:
         default: true
 permissions: {}
 concurrency:
-  group: daily
+  group: daily${{ inputs.dry_run && '-dry' || '' }} # 試跑不能擠掉排隊中的正式執行
 jobs:
   report:
     runs-on: ubuntu-latest
@@ -18,6 +18,7 @@ jobs:
       contents: write
     outputs:
       pushed: ${{ steps.run.outputs.pushed }}
+      broken: ${{ steps.run.outputs.broken }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -53,3 +54,12 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/pages.yml
+  broken:
+    # 日報推了也存了，但有來源壞掉：標成失敗，GitHub 才會寄信
+    needs: [report, pages]
+    if: ${{ always() && needs.report.outputs.broken }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "抓不到：$BROKEN" && exit 1
+        env:
+          BROKEN: ${{ needs.report.outputs.broken }}

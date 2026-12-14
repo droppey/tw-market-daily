@@ -83,6 +83,8 @@ def main(args: list[str]) -> int:
         if out := os.environ.get("GITHUB_OUTPUT"):
             with open(out, "a", encoding="utf-8") as f:
                 f.write("pushed=true\n")
+                if broken := [k for k, e in failures.items() if not isinstance(e, sources.NoData)]:
+                    f.write(f"broken={' '.join(broken)}\n")
     return 0
 
 

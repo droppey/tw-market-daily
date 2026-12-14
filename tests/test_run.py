@@ -95,6 +95,20 @@ def test_wait_and_closed_stay_silent(world):
     assert world.events == ["collect", "collect"] and not world.out.exists()
 
 
+def test_broken_source_is_reported_after_saving(world):
+    """不是還沒公布，而是壞掉：照推照存，但排程最後要標成失敗，才會有人知道。"""
+    world.failures, world.now = {"option_flows": ValueError()}, LATE
+    assert run.main([]) == 0
+    assert world.events == ["collect", "card"]
+    assert world.out.read_text().splitlines() == ["pushed=true", "broken=option_flows"]
+
+
+def test_late_source_is_not_broken(world):
+    world.failures, world.now = {"option_flows": NoData()}, LATE
+    run.main([])
+    assert "broken" not in world.out.read_text()
+
+
 def test_alert(world):
     world.failures, world.now = {"twse_market": ConnectionResetError()}, LATE
     assert run.main([]) == 1

@@ -60,7 +60,7 @@ footer { border-top: 1px solid #30353c; padding-top: 16px; font-size: .875rem; c
 </div>
 <script>
 "use strict";
-const MISSING = "還沒公布";
+const MISSING = "還沒抓到";
 const main = document.querySelector("main"), select = document.querySelector("select");
 const older = document.getElementById("older"), newer = document.getElementById("newer");
 let days = [];
@@ -130,7 +130,7 @@ function limits(market, x) {
   if (!x) { box.append(el("p", {}, MISSING)); return box; }
   const list = el("dl");
   for (const [name, count, names, cls] of [["漲停", x.up, x.up_names, "up"], ["跌停", x.down, x.down_names, "down"]])
-    if (count) list.append(el("dt", {class: cls}, name), el("dd", {}, ...(names.length ? names.map((n, i) => el("span", {}, n + (i < names.length - 1 ? "、" : ""))) : ["自己算的名單跟官方家數不同，所以不列"])));
+    if (count) list.append(el("dt", {class: cls}, name), el("dd", {}, ...(names.length ? names.map((n, i) => el("span", {}, n + (i < names.length - 1 ? "、" : ""))) : ["名單跟官方家數對不上，不列"])));
   box.append(list);
   return box;
 }
@@ -141,7 +141,7 @@ function ranks(r) {
   const list = el("dl");
   for (const [name, key] of [["成交值前五名", "value"], ["成交量前五名", "volume"]]) {
     const dd = el("dd");
-    r[key].forEach(([stock, v], i) => dd.append(i ? "　" : "", el("span", {class: tone(v)}, `${arrow(v)} ${stock}`)));
+    r[key].forEach(([stock, v], i) => dd.append(i ? "　" : "", el("span", {class: tone(v)}, v === null ? `${stock}（不比價）` : `${arrow(v)} ${stock}`)));
     list.append(el("dt", {}, name), dd);
   }
   box.append(list);
@@ -164,7 +164,7 @@ function render(r) {
 }
 
 async function load(path) {
-  const r = await fetch(path);
+  const r = await fetch(path, {cache: "no-cache"});
   if (!r.ok) throw new Error(path);
   return r.json();
 }
@@ -177,6 +177,7 @@ async function show() {
   newer.disabled = i <= 0;
   select.value = i < 0 ? "" : day;
   if (!days.length) main.replaceChildren(el("p", {}, "還沒有日報，第一份會在下一個交易日收盤後出現。"));
+  else if (/^\d{4}-\d\d-\d\d$/.test(day) && day > days[0]) main.replaceChildren(el("p", {}, "網頁還沒有這一天的日報。剛推播的話，大約兩分鐘後重新整理就會看到。"));
   else if (i < 0) main.replaceChildren(el("p", {}, "沒有這一天的日報。可能是休市，或是這個網站還沒上線。"));
   else {
     try { render(await load(`data/${day}.json`)); }

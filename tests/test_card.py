@@ -37,7 +37,7 @@ def test_missing_items(report):
     report["flows"]["option"] = None
     html, text = card.page(report), "\n".join(texts(card.message(report)))
     assert "None" not in html + text
-    assert html.count("還沒公布") >= 4 and text.count("還沒公布") == 3
+    assert html.count("還沒抓到") >= 4 and text.count("還沒抓到") == 3
 
 
 def test_crash_day_fits(report):
@@ -55,6 +55,17 @@ def test_names_are_escaped(report):
     assert text.count(r"國巨\*") == 2
 
 
+def test_ex_dividend_stock_is_not_flat(report):
+    report["ranks"]["value"][0] = ["台積電", None]
+    assert "台積電（不比價）" in "\n".join(texts(card.message(report)))
+
+
+def test_hidden_names_are_explained(report):
+    report["twse_limits"]["down_names"] = []
+    text = "\n".join(texts(card.message(report)))
+    assert "跌停：名單跟官方家數對不上，不列" in text and "資通" in text
+
+
 def test_position_flips(report):
     report["position"] = [["2026-12-11", -300], ["2026-12-14", 500]]
     html = card.page(report)
@@ -66,7 +77,8 @@ class Reply:
         self.status_code, self.ok, self.text = status, status < 400, "{}"
 
 
-@pytest.mark.parametrize("outcome, tries", [(requests.ConnectionError(f"Max retries: {URL}"), 3), (Reply(503), 3), (Reply(404), 1)])
+@pytest.mark.parametrize("outcome, tries", [(requests.ConnectionError(f"Max retries: {URL}"), 3), (Reply(503), 3), (Reply(404), 1),
+                                            (requests.ReadTimeout(URL), 1)])  # 逾時可能已經送到，不馬上重送
 def test_errors_hide_webhook(monkeypatch, outcome, tries):
     calls = []
 
