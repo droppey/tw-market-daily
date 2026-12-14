@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.csv binary
+*.zip binary
+*.html.bin binary
+tests/fixtures/** -text

@@ -1,0 +1,12 @@
+[project]
+name = "tw-market-daily"
+version = "0.1.0"
+description = "台股盤後自動日報"
+requires-python = ">=3.12"
+dependencies = ["playwright", "requests"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
