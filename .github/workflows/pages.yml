@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,4 +27,11 @@ jobs:
         with:
           path: site
       - id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      # GitHub 有時要過一會才查得到剛上傳的檔案（2026-12-14 發生過），等一下再試一次
+      - if: ${{ steps.deployment.outcome == 'failure' }}
+        run: sleep 30
+      - if: ${{ steps.deployment.outcome == 'failure' }}
+        id: retry
         uses: actions/deploy-pages@v5
