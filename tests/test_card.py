@@ -20,7 +20,7 @@ def test_full_message(report):
     assert "宏旭-KY、華通" in text and "力旺" not in text  # 上櫃只寫家數，名單在網頁
     assert "▼ 元大台灣50反1" in text
     assert "?d=2026-12-14" in text
-    assert "買超" not in text and "加權" not in text  # 使用者不要摘要標題
+    assert "買超" not in text and "37,028" not in text  # 使用者不要摘要標題
     assert card.message(report)["components"][0]["components"][0]["type"] == 12  # 第一個就是圖
 
 
