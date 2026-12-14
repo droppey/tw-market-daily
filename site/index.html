@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="每個交易日收盤後自動更新的台股日報：指數、三大法人、外資期貨留倉、漲跌停和成交排行。">
+<title>台股日報</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%2316181c'/><path d='M3 11l3-4 3 2 4-5' fill='none' stroke='%235aa5f7' stroke-width='2'/></svg>">
+<style>
+* { box-sizing: border-box; margin: 0; }
+body { background: #16181c; color: #f1f3f5; font: 400 1rem/1.5 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; font-variant-numeric: tabular-nums; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 20px 20px 40px; }
+.up { color: #ff6b6b; } .down { color: #3fbf87; }
+.gray { color: #a3abb5; }
+a { color: #7db8f9; }
+header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+h1 { font-size: 1.25rem; }
+nav { display: flex; gap: 8px; }
+select, button { font: inherit; color: inherit; background: #22262b; border: 1px solid #454c55; border-radius: 6px; min-height: 44px; padding: 0 12px; }
+button { min-width: 44px; cursor: pointer; }
+button:disabled { color: #6d757f; cursor: default; }
+:focus-visible { outline: 2px solid #7db8f9; outline-offset: 2px; }
+.hero { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 2px 0 16px; }
+.hero b { font-size: clamp(2.5rem, 12vw, 4rem); line-height: 1.15; letter-spacing: -0.02em; }
+.hero span { font-size: 1.375rem; font-weight: 700; line-height: 1.25; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; border-top: 1px solid #30353c; padding: 14px 0 18px; }
+.two b { display: block; font-size: 1.625rem; line-height: 1.3; }
+section { border-top: 1px solid #30353c; padding: 18px 0 20px; }
+h2 { font-size: 1.125rem; margin-bottom: 4px; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 400; }
+thead th, td { text-align: right; }
+td { font-weight: 700; padding: 5px 0; }
+.big { font-size: 1.75rem; font-weight: 700; line-height: 1.35; }
+svg { display: block; width: 100%; height: 130px; margin-top: 12px; }
+dt { font-weight: 700; margin-top: 12px; }
+dd { margin: 0; }
+dd span { display: inline-block; }
+.time { padding-bottom: 16px; }
+footer { border-top: 1px solid #30353c; padding-top: 16px; font-size: .875rem; color: #a3abb5; }
+@media (min-width: 800px) { .cols { display: grid; grid-template-columns: 1fr 1fr; column-gap: 56px; align-items: start; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>台股日報</h1>
+  <nav aria-label="選日期" hidden>
+    <button type="button" id="older" aria-label="前一個交易日">‹</button>
+    <select aria-label="日期"></select>
+    <button type="button" id="newer" aria-label="後一個交易日">›</button>
+  </nav>
+</header>
+<main aria-live="polite"></main>
+<footer>
+  資料來源：證交所、櫃買中心、期交所。只整理公開資料，不是投資建議。<br>
+  <a href="https://github.com/droppey/tw-market-daily">程式和數字的定義</a>
+</footer>
+</div>
+<script>
+"use strict";
+const MISSING = "還沒公布";
+const main = document.querySelector("main"), select = document.querySelector("select");
+const older = document.getElementById("older"), newer = document.getElementById("newer");
+let days = [];
+
+// el("b", {class: "up"}, 文字或元素...)：文字一律當純文字，股票名稱不會變成標籤
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== "") e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+}
+const fmt = (x, dec = 0) => Math.abs(x).toLocaleString("en-US", {minimumFractionDigits: dec, maximumFractionDigits: dec});
+const num = (x, dec = 0) => (x > 0 ? "+" : x < 0 ? "−" : "") + fmt(x, dec);
+const tone = x => x > 0 ? "up" : x < 0 ? "down" : "";
+const arrow = x => x > 0 ? "▲" : x < 0 ? "▼" : "－";
+const amount = (x, unit, dec = 0) => "成交 " + (x === null ? MISSING : `${fmt(x, dec)} ${unit}`);
+const contracts = x => Math.abs(x) >= 1e4 ? `${(Math.abs(x) / 1e4).toFixed(1)} 萬口` : `${fmt(x)} 口`;
+const side = x => x < 0 ? "淨空單" : "淨多單";
+const dayText = iso => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${m}/${d}（${"日一二三四五六"[new Date(y, m - 1, d).getDay()]}）`;
+};
+
+function quote(name, q, dec, volume) {
+  const box = el("div", {}, el("span", {class: "gray"}, name), el("b", {}, q ? fmt(q.price, dec) : MISSING));
+  if (q) box.append(el("strong", {class: tone(q.change)}, `${arrow(q.change)} ${fmt(q.change, dec)}（${num(q.pct, 2)}%）`));
+  box.append(el("div", {class: "gray"}, volume));
+  return box;
+}
+
+function flows(f) {
+  const body = el("tbody");
+  for (const [name, unit, key] of [["股票", "億元", "stock"], ["台指期", "口", "future"], ["台指選", "口", "option"]]) {
+    const cells = f[key] ? f[key].map(x => el("td", {class: tone(x)}, num(x))) : [el("td", {colspan: 3, class: "gray"}, MISSING)];
+    body.append(el("tr", {}, el("th", {scope: "row"}, name + " ", el("span", {class: "gray"}, unit)), ...cells));
+  }
+  const head = el("tr", {}, el("td"), ...["外資", "投信", "自營商"].map(x => el("th", {scope: "col", class: "gray"}, x)));
+  return el("section", {}, el("h2", {}, "三大法人買賣超"), el("table", {}, el("thead", {}, head), body));
+}
+
+function chart(p) {
+  const ys = p.map(x => x[1]), lo = Math.min(...ys), hi = Math.max(...ys), W = 480, H = 130;
+  const at = ys.map((v, i) => [(i / Math.max(ys.length - 1, 1) * W).toFixed(1), (8 + (hi - v) / (hi - lo || 1) * (H - 16)).toFixed(1)]);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const set = (e, a) => { for (const k in a) e.setAttribute(k, a[k]); return e; };
+  set(svg, {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
+            "aria-label": `近 ${p.length} 個交易日的走勢，最低 ${num(lo)} 口，最高 ${num(hi)} 口`});
+  svg.append(set(document.createElementNS(svg.namespaceURI, "path"),
+    {d: "M" + at.join("L"), fill: "none", stroke: "#5aa5f7", "stroke-width": 2.5, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"}));
+  const ends = el("div", {class: "gray", style: "display:flex;justify-content:space-between"},
+    el("span", {}, dayText(p[0][0]).split("（")[0]), el("span", {}, "越低空單越多"), el("span", {}, dayText(p.at(-1)[0]).split("（")[0]));
+  return [svg, ends];
+}
+
+function position(p) {
+  const box = el("section", {}, el("h2", {}, "外資期貨留倉部位"));
+  if (!p) { box.append(el("p", {class: "big"}, MISSING)); return box; }
+  const now = p.at(-1)[1], before = p.at(-2)[1], gap = Math.abs(now) - Math.abs(before);
+  const change = now * before < 0 ? `前一天是${side(before)} ${contracts(before)}`
+    : gap ? `比前一天${gap > 0 ? "增加" : "減少"} ${fmt(gap)} 口` : "跟前一天一樣";
+  box.append(el("p", {class: "big"}, `${side(now)} ${contracts(now)}`), el("p", {}, change), ...chart(p));
+  return box;
+}
+
+function limits(market, x) {
+  const box = el("section", {}, el("h2", {}, market + (x ? `　漲停 ${x.up} 家、跌停 ${x.down} 家` : "漲跌停")));
+  if (!x) { box.append(el("p", {}, MISSING)); return box; }
+  const list = el("dl");
+  for (const [name, count, names, cls] of [["漲停", x.up, x.up_names, "up"], ["跌停", x.down, x.down_names, "down"]])
+    if (count) list.append(el("dt", {class: cls}, name), el("dd", {}, ...(names.length ? names.map((n, i) => el("span", {}, n + (i < names.length - 1 ? "、" : ""))) : ["自己算的名單跟官方家數不同，所以不列"])));
+  box.append(list);
+  return box;
+}
+
+function ranks(r) {
+  const box = el("section", {}, el("h2", {}, "上市成交排行"));
+  if (!r) { box.append(el("p", {}, MISSING)); return box; }
+  const list = el("dl");
+  for (const [name, key] of [["成交值前五名", "value"], ["成交量前五名", "volume"]]) {
+    const dd = el("dd");
+    r[key].forEach(([stock, v], i) => dd.append(i ? "　" : "", el("span", {class: tone(v)}, `${arrow(v)} ${stock}`)));
+    list.append(el("dt", {}, name), dd);
+  }
+  box.append(list);
+  return box;
+}
+
+function render(r) {
+  const t = r.taiex, hero = el("div", {class: "hero"}, el("b", {}, t ? fmt(t.price, 2) : MISSING));
+  if (t) hero.append(el("span", {class: tone(t.change)}, `${arrow(t.change)} ${fmt(t.change, 2)}`, el("br"), `${num(t.pct, 2)}%`));
+  main.replaceChildren(
+    el("p", {class: "gray"}, `${dayText(r.date)}　加權指數　${amount(r.taiex_turnover, "億", 2)}`), hero,
+    el("div", {class: "cols"},
+      el("div", {},
+        el("div", {class: "two"},
+          quote(r.future ? `台指期 ${Number(r.future.month.slice(4))} 月` : "台指期", r.future, 0, amount(r.future_volume, "口")),
+          quote("櫃買指數", r.otc, 2, amount(r.otc_turnover, "億", 2))),
+        flows(r.flows), position(r.position)),
+      el("div", {}, limits("上市", r.twse_limits), limits("上櫃", r.tpex_limits), ranks(r.ranks))),
+    el("p", {class: "gray time"}, `${r.time} 抓的資料`));
+}
+
+async function load(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(path);
+  return r.json();
+}
+
+async function show() {
+  delete main.dataset.ready;
+  const day = new URLSearchParams(location.search).get("d") ?? days[0];
+  const i = days.indexOf(day);
+  older.disabled = i < 0 || i === days.length - 1;
+  newer.disabled = i <= 0;
+  select.value = i < 0 ? "" : day;
+  if (!days.length) main.replaceChildren(el("p", {}, "還沒有日報，第一份會在下一個交易日收盤後出現。"));
+  else if (i < 0) main.replaceChildren(el("p", {}, "沒有這一天的日報。可能是休市，或是這個網站還沒上線。"));
+  else {
+    try { render(await load(`data/${day}.json`)); }
+    catch { main.replaceChildren(el("p", {}, "讀不到這一天的日報，請重新整理再試一次。")); }
+  }
+  main.dataset.ready = day ?? "";
+}
+
+function go(day) {
+  history.pushState(null, "", `?d=${day}`);
+  show();
+}
+
+select.addEventListener("change", () => go(select.value));
+older.addEventListener("click", () => go(days[days.indexOf(select.value) + 1]));
+newer.addEventListener("click", () => go(days[days.indexOf(select.value) - 1]));
+addEventListener("popstate", show);
+load("data/index.json").then(list => {
+  days = list;
+  select.append(...days.map(d => el("option", {value: d}, d)));
+  document.querySelector("nav").hidden = !days.length;
+  return show();
+}).catch(() => {
+  main.replaceChildren(el("p", {}, "讀不到日報清單，請重新整理再試一次。"));
+  main.dataset.ready = "";
+});
+</script>
+</body>
+</html>
