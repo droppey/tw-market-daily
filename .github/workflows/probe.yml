@@ -1,0 +1,12 @@
+# 手動執行：測試 GitHub 的主機抓不抓得到台灣交易所的資料
+name: probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 probe.py
