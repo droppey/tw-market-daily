@@ -1,0 +1,55 @@
+# 每半小時檢查一次，資料到齊就推播。規則在 daily/run.py。
+name: daily
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 只畫圖，不推播、不存檔
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: daily
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    outputs:
+      pushed: ${{ steps.run.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main # 排隊等的執行要看到前一次存的檔，不然會重複推
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+      - run: uv sync --locked --no-dev
+      - id: run
+        run: uv run --no-sync python -m daily.run ${{ inputs.dry_run && '--dry-run' || '' }}
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      - if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: card
+          path: card.png
+      - if: ${{ steps.run.outputs.pushed == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/data
+          git commit -m "日報 $(TZ=Asia/Taipei date +%F)"
+          for wait in 5 15 0; do
+            git pull --rebase && git push && exit 0
+            sleep $wait
+          done
+          exit 1
+  pages:
+    needs: report
+    if: ${{ needs.report.outputs.pushed == 'true' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
