@@ -12,7 +12,7 @@ GitHub Actions 排程 → daily/sources.py → daily/run.py → daily/card.py �
                                              └→ site/data/日期.json → GitHub Pages
 ```
 
-下午 3:47 到晚上 10:47 每半小時檢查一次，一天只推一次。`site/data/` 裡有當天的檔案，就代表推過了。
+週一到週五下午 3:17 到晚上 10:47 每半小時檢查一次，一天只推一次。`site/data/` 裡有當天的檔案，就代表推過了。
 
 ## 出狀況時怎麼辦
 

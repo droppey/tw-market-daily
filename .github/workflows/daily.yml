@@ -1,6 +1,8 @@
 # 每半小時檢查一次，資料到齊就推播。規則在 daily/run.py。
 name: daily
 on:
+  schedule:
+    - cron: "17,47 7-14 * * 1-5" # 台灣時間 15:17 到 22:47；避開整點，比較不會延遲
   workflow_dispatch:
     inputs:
       dry_run:
