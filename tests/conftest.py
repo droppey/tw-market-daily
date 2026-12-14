@@ -24,3 +24,11 @@ def web():
             return reply if isinstance(reply, bytes) else (FIXTURES / reply).read_bytes()
         return get
     return make
+
+
+@pytest.fixture
+def report(web):
+    from datetime import date
+
+    from daily.sources import collect
+    return collect(date(2026, 12, 14), web())[0] | {"time": "18:17"}
