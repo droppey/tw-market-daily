@@ -1,5 +1,6 @@
 """測試這台機器抓不抓得到日報要的資料，並跟 2026-12-14 的 PTT 盤後日報比對。只用標準函式庫，不推播。"""
 import csv
+import http.client
 import io
 import json
 import ssl
@@ -20,11 +21,17 @@ CTX.verify_flags &= ~ssl.VERIFY_X509_STRICT  # 台灣交易所的憑證缺一個
 
 
 def get(url: str, form: dict | None = None) -> bytes:
-    time.sleep(2)
     data = urllib.parse.urlencode(form).encode() if form else None
     req = urllib.request.Request(url, data=data, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=60, context=CTX) as r:
-        return r.read()
+    for wait in (2, 15, 45):  # 交易所偶爾會中途斷線，隔一下再試
+        time.sleep(wait)
+        try:
+            with urllib.request.urlopen(req, timeout=60, context=CTX) as r:
+                return r.read()
+        except (OSError, http.client.HTTPException) as e:
+            print(f"     斷線：{url.split('?')[0]} {e!r}"[:200])
+            error = e
+    raise error
 
 
 def n(s) -> Decimal:
