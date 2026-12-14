@@ -7,6 +7,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 DAY = "2026/12/14"
@@ -93,6 +94,28 @@ def taifex(page: str, commodity: str = "") -> list[dict]:
     return list(csv.DictReader(io.StringIO(body)))
 
 
+def turnover() -> dict:
+    """盤中累計成交金額，不含盤後定價和鉅額，跟看盤軟體和 PTT 一樣。這個網址只有最近一個交易日，所以一定要對日期。"""
+    out = {}
+    for market, want in (("TSE", "6153.70"), ("OTC", "1329.66")):
+        s = json.loads(get(f"https://mis.twse.com.tw/stock/data/mis_ohlc_{market}.txt"))["staticObj"]
+        assert s["key"] == f"{market.lower()}_{D}", f"日期不對：{s['key']}"
+        out[market] = (n(s["tz"]) / 10**8).quantize(Decimal("0.01"), ROUND_FLOOR)  # PTT 是捨去，不是四捨五入
+        assert out[market] == Decimal(want), out
+    return out
+
+
+def future_volume() -> int:
+    """近月日盤的單式成交口數。每日行情的成交量多算了價差和鉅額交易，所以從每筆成交加總；檔案裡買賣各算一次，要除以 2。"""
+    body = get(f"https://www.taifex.com.tw/file/taifex/Dailydownload/DailydownloadCSV/Daily_{DAY.replace('/', '_')}.zip")
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        ticks = csv.reader(io.StringIO(z.read(z.namelist()[0]).decode("cp950", "replace")))
+    total = sum(int(t[5]) for t in ticks if len(t) > 5 and t[1].strip() == "TX" and t[2].strip() == D[:6]
+                and t[0].strip() == D and 84500 <= int(t[3]) <= 134500)
+    assert total == 62657 * 2, total
+    return total // 2
+
+
 def future() -> dict:
     tx = [r for r in taifex("futDataDown", "TX") if r["交易時段"] == "一般" and len(r["到期月份(週別)"].strip()) == 6]
     return {k: tx[0][k] for k in ("到期月份(週別)", "收盤價", "漲跌價", "漲跌%", "成交量")}
@@ -118,7 +141,7 @@ def finmind() -> list:
 assert (limit(Decimal("33.2"), True), limit(Decimal("33.2"), False)) == (Decimal("36.5"), Decimal("29.9"))
 assert limit(Decimal("46"), True) == Decimal("50.6")  # 跨過 50 元，升降單位變大
 failed = 0
-for source in (twse_market, twse_flows, twse_margin, tpex_market, future, future_flows, option_flows, finmind):
+for source in (twse_market, twse_flows, twse_margin, tpex_market, turnover, future, future_volume, future_flows, option_flows, finmind):
     start = time.time()
     try:
         out = source()
