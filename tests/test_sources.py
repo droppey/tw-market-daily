@@ -152,3 +152,47 @@ def test_ex_dividend_stock_has_no_direction(web):
     report, _ = collect(DAY, web(MI_INDEX=json.dumps(reply).encode()))
     assert report["ranks"]["value"][0] == ["台積電", None]
     assert report["twse_limits"]["up_names"]  # 沒有鎖住漲跌停，不影響名單
+
+
+def test_flat_taiex_percent_is_dashes(web):
+    """漲跌不到 0.005% 時證交所的漲跌百分比是 "--"，要自己算，不能讓整份日報失敗。"""
+    import json
+    reply = json.loads((FIXTURES / "twse_market.json").read_bytes())
+    row = next(r for t in reply["tables"] if "價格指數(臺灣證券交易所)" in (t.get("title") or "") for r in t["data"] if r[0] == "發行量加權股價指數")
+    row[4] = "--"
+    report, failures = collect(DAY, web(MI_INDEX=json.dumps(reply).encode()))
+    assert "twse_market" not in failures and report["taiex"] == {"price": 37028.17, "change": 213.78, "pct": 0.58}
+
+
+def test_option_flows_take_only_the_day(web):
+    """查一段期間，其他天的列不能蓋掉當天的。"""
+    text = (FIXTURES / "taifex_options.csv").read_bytes().decode("cp950")
+    head, *rows = text.strip().split("\r\n")
+    later = [r.replace("2026/12/14", "2026/12/11").replace(",5243,", ",1,") for r in rows]
+    reply = "\r\n".join([head, *rows, *later]).encode("cp950")
+    assert collect(DAY, web(optContractsDateDown=reply))[0]["flows"]["option"] == [5243, -5094, 7263]
+
+
+def test_option_flows_not_published_yet_is_no_data(web):
+    text = (FIXTURES / "taifex_options.csv").read_bytes().decode("cp950").replace("2026/12/14", "2026/12/11")
+    assert isinstance(collect(DAY, web(optContractsDateDown=text.encode("cp950")))[1]["option_flows"], NoData)
+
+
+def test_tpex_limit_move_with_comma(web):
+    """萬元以上的股票漲跌可以超過 1,000 元，有千分位逗號也要算進漲停名單。"""
+    import json
+    quotes = json.loads((FIXTURES / "tpex_quotes.json").read_bytes())
+    summary = json.loads((FIXTURES / "tpex_summary.json").read_bytes())
+    row = next(r for r in quotes["tables"][0]["data"] if len(r[0]) == 4 and r[0][0] != "0" and r[3] == "---")  # 原本沒成交
+    row[1], row[2], row[3] = "千金股", "11,000.00", "+1,000.00"
+    head = summary["tables"][0]
+    i = head["fields"].index("漲停家數")
+    head["data"][0][i] = str(int(head["data"][0][i]) + 1)
+    report, _ = collect(DAY, web(otc=json.dumps(quotes).encode(), highlight=json.dumps(summary).encode()))
+    assert len(report["tpex_limits"]["up_names"]) == 22 and "千金股" in report["tpex_limits"]["up_names"]
+
+
+def test_future_price_without_day_trades_is_no_data(web):
+    head = (FIXTURES / "taifex_price.csv").read_bytes().split(b"\r\n")[0].decode("cp950")
+    reply = (head + "\r\n2026/12/14,TX,202612,1,1,1,1,-5,-0.10%,9,1,1,1,1,1,1,,盤後,,").encode("cp950")
+    assert isinstance(collect(DAY, web(futDataDown=reply))[1]["future_price"], NoData)

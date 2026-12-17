@@ -107,3 +107,8 @@ def test_send_retries_then_succeeds(monkeypatch, report):
 
 def test_draw_gives_a_png(report):
     assert card.draw(report)[:4] == b"\x89PNG"
+
+
+def test_position_with_one_day(report):
+    report["position"] = [["2026-12-14", -500]]
+    assert "淨空單 500 口" in card.page(report)

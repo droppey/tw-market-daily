@@ -83,7 +83,7 @@ def _limits(stocks: list[tuple[str, str, str, Decimal]], up: int, down: int, nam
 
 
 def _twse_market(day: date, get: Get) -> dict:
-    tables = _json(get(f"{TWSE}/afterTrading/MI_INDEX?date={day:%Y%m%d}&type=ALL&response=json"), day)["tables"]
+    tables = _json(get(f"{TWSE}/afterTrading/MI_INDEX?date={day:%Y%m%d}&type=ALLBUT0999&response=json"), day)["tables"]
 
     def find(title: str) -> list[dict]:
         return _rows(next(t for t in tables if title in (t.get("title") or "")))
@@ -105,8 +105,10 @@ def _twse_market(day: date, get: Get) -> dict:
     def top(column: str) -> list[list]:
         return [[r["證券名稱"].strip(), sign(r)] for r in sorted(quotes, key=lambda r: -_n(r[column]))[:5]]
 
-    return {"taiex": {"price": float(_n(index["收盤指數"])), "change": float(sign(index) * _n(index["漲跌點數"])),
-                      "pct": float(_n(index["漲跌百分比(%)"]))},
+    price, change = _n(index["收盤指數"]), sign(index) * _n(index["漲跌點數"])
+    pct = index["漲跌百分比(%)"].strip()  # 漲跌不到 0.005% 時證交所給 "--"
+    pct = _n(pct) if pct != "--" else _rounded(change / (price - change) * 100, "0.01")
+    return {"taiex": {"price": float(price), "change": float(change), "pct": float(pct)},
             "twse_limits": _limits(stocks, up, down, locked),
             "ranks": {"value": top("成交金額"), "volume": top("成交股數")}}
 
@@ -132,7 +134,7 @@ def _tpex_market(day: date, get: Get) -> dict:
     s = _rows(_json(get(f"{TPEX}/highlight?date={day:%Y/%m/%d}&response=json"), day)["tables"][0])[0]
     quotes = _rows(_json(get(f"{TPEX}/otc?date={day:%Y/%m/%d}&type=EW&response=json"), day)["tables"][0])
     stocks = [(r["代號"], r["名稱"], r["收盤"], _n(r["漲跌"])) for r in quotes
-              if r["漲跌"].strip().lstrip("+-").replace(".", "").isdigit()]  # 沒成交是 ---，除權息是文字
+              if r["漲跌"].strip().lstrip("+-").replace(".", "").replace(",", "").isdigit()]  # 沒成交是 ---，除權息是文字
     price, change = _n(s["收市指數"]), _n(s["指數漲跌"])
     return {"otc": {"price": float(price), "change": float(change), "pct": float(_rounded(change / (price - change) * 100, "0.01"))},
             "tpex_limits": _limits(stocks, int(_n(s["漲停家數"])), int(_n(s["跌停家數"])), {True: [], False: []})}
@@ -145,6 +147,8 @@ def _is_month(contract: str) -> bool:
 def _future_price(day: date, get: Get) -> dict:
     rows = _taifex(get, "futDataDown", day, day, down_type="1", commodity_id="TX")
     traded = [r for r in rows if r["交易時段"] == "一般" and _is_month(r["到期月份(週別)"].strip()) and _n(r["成交量"]) > 0]
+    if not traded:
+        raise NoData("日盤沒有月契約成交")
     r = min(traded, key=lambda r: r["到期月份(週別)"])
     return {"month": r["到期月份(週別)"].strip(), "price": int(_n(r["收盤價"])), "change": int(_n(r["漲跌價"])),
             "pct": float(_n(r["漲跌%"].rstrip("%")))}
@@ -171,7 +175,7 @@ def _net(rows: list[dict], column: str) -> list[int]:
 
 def _future_flows(day: date, get: Get) -> dict:
     """當天買賣的淨口數，加上外資近 60 個交易日的留倉（台指期 + 小台/4 + 微台/20）。"""
-    rows = _taifex(get, "futContractsDateDown", day - timedelta(days=100), day, commodityId="")
+    rows = _taifex(get, "futContractsDateDown", day - timedelta(days=115), day, commodityId="")  # 60 個交易日，要留春節和颱風假的餘裕
     weight = {"臺股期貨": 1, "小型臺指期貨": 4, "微型臺指期貨": 20}
     held: dict[str, Decimal] = {}
     for r in rows:
@@ -184,7 +188,9 @@ def _future_flows(day: date, get: Get) -> dict:
 
 
 def _option_flows(day: date, get: Get) -> dict:
-    return {"option": _net(_taifex(get, "optContractsDateDown", day, day, commodityId="TXO"), "多空交易口數淨額")}
+    # 查單日沒資料時期交所回網頁而不是 CSV，查一段期間才分得出「還沒公布」和「壞掉」
+    rows = _taifex(get, "optContractsDateDown", day - timedelta(days=14), day, commodityId="TXO")
+    return {"option": _net([r for r in rows if r["日期"] == f"{day:%Y/%m/%d}"], "多空交易口數淨額")}
 
 
 def collect(day: date, get: Get = net.get) -> tuple[dict, dict[str, Exception]]:

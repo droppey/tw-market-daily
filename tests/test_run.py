@@ -100,7 +100,7 @@ def test_broken_source_is_reported_after_saving(world):
     world.failures, world.now = {"option_flows": ValueError()}, LATE
     assert run.main([]) == 0
     assert world.events == ["collect", "card"]
-    assert world.out.read_text().splitlines() == ["pushed=true", "broken=option_flows"]
+    assert world.out.read_text().splitlines() == ["pushed=true", "day=2026-12-14", "broken=option_flows"]
 
 
 def test_late_source_is_not_broken(world):

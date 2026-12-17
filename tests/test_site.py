@@ -82,6 +82,7 @@ def test_unknown_day_and_empty_site(site):
     assert "沒有這一天的日報" in site("?d=2020-01-01").inner_text("main")
     assert "沒有這一天的日報" in site("?d=../../x").inner_text("main")
     assert "剛推播" in site("?d=2026-12-15").inner_text("main")  # 比最新一天還新：網頁還沒更新完
+    assert "淨空單" in site("?d=").inner_text("main")  # 空的 d 等於最新一天
     (site.data / "index.json").write_text("[]")
     assert "還沒有日報" in site().inner_text("main")
     assert site.errors == []

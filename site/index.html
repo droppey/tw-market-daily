@@ -63,7 +63,7 @@ footer { border-top: 1px solid #30353c; padding-top: 16px; font-size: .875rem; c
 const MISSING = "還沒抓到";
 const main = document.querySelector("main"), select = document.querySelector("select");
 const older = document.getElementById("older"), newer = document.getElementById("newer");
-let days = [];
+let days = [], shown = 0;
 
 // el("b", {class: "up"}, 文字或元素...)：文字一律當純文字，股票名稱不會變成標籤
 function el(tag, attrs = {}, ...children) {
@@ -118,8 +118,8 @@ function chart(p) {
 function position(p) {
   const box = el("section", {}, el("h2", {}, "外資期貨留倉部位"));
   if (!p) { box.append(el("p", {class: "big"}, MISSING)); return box; }
-  const now = p.at(-1)[1], before = p.at(-2)[1], gap = Math.abs(now) - Math.abs(before);
-  const change = now * before < 0 ? `前一天是${side(before)} ${contracts(before)}`
+  const now = p.at(-1)[1], before = p.length > 1 ? p.at(-2)[1] : null, gap = Math.abs(now) - Math.abs(before);
+  const change = before === null ? "" : now * before < 0 ? `前一天是${side(before)} ${contracts(before)}`
     : gap ? `比前一天${gap > 0 ? "增加" : "減少"} ${fmt(gap)} 口` : "跟前一天一樣";
   box.append(el("p", {class: "big"}, `${side(now)} ${contracts(now)}`), el("p", {}, change), ...chart(p));
   return box;
@@ -170,8 +170,9 @@ async function load(path) {
 }
 
 async function show() {
+  const me = ++shown;  // 連點日期時，只畫最後一次點的
   delete main.dataset.ready;
-  const day = new URLSearchParams(location.search).get("d") ?? days[0];
+  const day = new URLSearchParams(location.search).get("d") || days[0];
   const i = days.indexOf(day);
   older.disabled = i < 0 || i === days.length - 1;
   newer.disabled = i <= 0;
@@ -180,8 +181,8 @@ async function show() {
   else if (/^\d{4}-\d\d-\d\d$/.test(day) && day > days[0]) main.replaceChildren(el("p", {}, "網頁還沒有這一天的日報。剛推播的話，大約兩分鐘後重新整理就會看到。"));
   else if (i < 0) main.replaceChildren(el("p", {}, "沒有這一天的日報。可能是休市，或是這個網站還沒上線。"));
   else {
-    try { render(await load(`data/${day}.json`)); }
-    catch { main.replaceChildren(el("p", {}, "讀不到這一天的日報，請重新整理再試一次。")); }
+    try { const r = await load(`data/${day}.json`); if (me !== shown) return; render(r); }
+    catch { if (me !== shown) return; main.replaceChildren(el("p", {}, "讀不到這一天的日報，請重新整理再試一次。")); }
   }
   main.dataset.ready = day ?? "";
 }

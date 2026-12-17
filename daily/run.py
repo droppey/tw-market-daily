@@ -47,8 +47,8 @@ def save(report: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     index = DATA / "index.json"
     days = json.loads(index.read_text(encoding="utf-8")) if index.exists() else []
+    (DATA / f"{report['date']}.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")  # 先寫內容，目錄才不會指到不存在的檔
     index.write_text(json.dumps(sorted({*days, report["date"]}, reverse=True)), encoding="utf-8")
-    (DATA / f"{report['date']}.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
 
 
 def main(args: list[str]) -> int:
@@ -82,7 +82,7 @@ def main(args: list[str]) -> int:
         save(report)
         if out := os.environ.get("GITHUB_OUTPUT"):
             with open(out, "a", encoding="utf-8") as f:
-                f.write("pushed=true\n")
+                f.write(f"pushed=true\nday={report['date']}\n")
                 if broken := [k for k, e in failures.items() if not isinstance(e, sources.NoData)]:
                     f.write(f"broken={' '.join(broken)}\n")
     return 0

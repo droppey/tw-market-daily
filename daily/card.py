@@ -14,7 +14,7 @@ WIDTH = 540  # 手機上會縮到約六成，所以圖上的字不能小於 18px
 
 CSS = """
 * { box-sizing: border-box; margin: 0; }
-body { width: 540px; background: #16181c; color: #f1f3f5; font: 400 19px/1.35 "Noto Sans TC", "Noto Sans CJK TC", sans-serif;
+body { width: 540px; background: #16181c; color: #f1f3f5; font: 400 19px/1.35 "Noto Sans TC", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
        font-variant-numeric: tabular-nums; padding: 24px 28px; }
 .up { color: #ff6b6b; } .down { color: #3fbf87; }
 .gray, small { color: #a3abb5; font-size: 18px; font-weight: 400; }
@@ -23,7 +23,7 @@ body { width: 540px; background: #16181c; color: #f1f3f5; font: 400 19px/1.35 "N
 .hero b { font-size: 62px; line-height: 1.15; letter-spacing: -0.02em; }
 .hero span { font-size: 25px; font-weight: 700; line-height: 1.25; white-space: nowrap; }
 .two { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid #30353c; }
-.two > div { padding: 12px 0 14px; }
+.two > div { padding: 12px 12px 14px 0; }
 .two > div + div { border-left: 1px solid #30353c; padding-left: 20px; }
 .two b { display: block; font-size: 30px; line-height: 1.3; }
 .two strong { font-size: 20px; }
@@ -72,8 +72,10 @@ def side(v: int) -> str:
 def _position(p: list[list] | None) -> str:
     if not p:
         return f'<h2>外資期貨留倉部位</h2><div class="pos"><b>今天{MISSING}</b></div>'
-    now, before = p[-1][1], p[-2][1]
-    if now * before < 0:
+    now, before = p[-1][1], p[-2][1] if len(p) > 1 else None
+    if before is None:
+        change = ""
+    elif now * before < 0:
         change = f"前一天是{side(before)} {contracts(before)}"
     else:
         gap = abs(now) - abs(before)
