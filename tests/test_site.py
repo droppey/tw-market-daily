@@ -93,3 +93,21 @@ def test_unknown_day_and_empty_site(site):
 @pytest.mark.parametrize("width", [320, 390, 1280])
 def test_no_sideways_scroll(site, width):
     assert site(width=width).evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_position_edge_cases(site, report):
+    empty = report | {"date": "2026-12-10", "position": []}
+    one_day = report | {"date": "2026-12-09", "position": [["2026-12-14", -90643]]}
+    for r in (empty, one_day):
+        (site.data / f"{r['date']}.json").write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+    (site.data / "index.json").write_text('["2026-12-14", "2026-12-11", "2026-12-10", "2026-12-09"]')
+
+    page = site("?d=2026-12-10")
+    assert "還沒抓到" in page.inner_text("main")
+    assert page.locator("main svg").count() == 0
+
+    page = site("?d=2026-12-09")
+    assert "淨空單 9.1 萬口" in page.inner_text("main")
+    assert page.locator("main svg circle").count() == 1
+    assert page.locator("main svg path").count() == 0
+    assert site.errors == []
