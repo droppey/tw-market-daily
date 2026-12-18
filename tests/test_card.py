@@ -73,8 +73,10 @@ def test_position_flips(report):
 
 
 class Reply:
-    def __init__(self, status):
+    def __init__(self, status, headers=None):
         self.status_code, self.ok, self.text = status, status < 400, "{}"
+        if headers is not None:
+            self.headers = headers
 
 
 @pytest.mark.parametrize("outcome, tries", [(requests.ConnectionError(f"Max retries: {URL}"), 3), (Reply(503), 3), (Reply(404), 1),
@@ -112,3 +114,28 @@ def test_draw_gives_a_png(report):
 def test_position_with_one_day(report):
     report["position"] = [["2026-12-14", -500]]
     assert "淨空單 500 口" in card.page(report)
+
+
+def test_contracts_half_up():
+    assert card.contracts(92500) == "9.3 萬口"
+    assert card.contracts(-92500) == "9.3 萬口"
+    assert card.contracts(10000) == "1.0 萬口"
+    assert card.contracts(9999) == "9,999 口"
+
+
+def test_send_honors_retry_after(monkeypatch, report):
+    replies = [Reply(429, {"Retry-After": "12.5"}), Reply(429, {"Retry-After": "180"}), Reply(200)]
+    waits = []
+    monkeypatch.setattr(card.requests, "post", lambda url, **kw: replies.pop(0))
+    monkeypatch.setattr(card.time, "sleep", waits.append)
+    card.send(URL, card.message(report), b"png")
+    assert waits == [12.5, 60.0]
+
+
+def test_send_invalid_retry_after_falls_back(monkeypatch, report):
+    replies = [Reply(429, {"Retry-After": "not-a-number"}), Reply(200)]
+    waits = []
+    monkeypatch.setattr(card.requests, "post", lambda url, **kw: replies.pop(0))
+    monkeypatch.setattr(card.time, "sleep", waits.append)
+    card.send(URL, card.message(report), b"png")
+    assert waits == [5]

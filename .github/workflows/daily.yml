@@ -25,10 +25,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main # 排隊等的執行要看到前一次存的檔，不然會重複推
-      - uses: astral-sh/setup-uv@v10.4.2
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
-      - run: uv sync --locked --no-dev
+      - id: check
+        if: ${{ !inputs.dry_run }}
+        run: |
+          DAY=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone(timedelta(hours=8))) - timedelta(hours=6)).date())')
+          if [ -f "site/data/$DAY.json" ]; then
+            echo "已經推過 $DAY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.check.outputs.skip != 'true' }}
+        uses: astral-sh/setup-uv@v10.4.2
+      - if: ${{ steps.check.outputs.skip != 'true' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+      - if: ${{ steps.check.outputs.skip != 'true' }}
+        run: uv sync --locked --no-dev
       - id: run
+        if: ${{ steps.check.outputs.skip != 'true' }}
         run: uv run --no-sync python -m daily.run ${{ inputs.dry_run && '--dry-run' || '' }}
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}

@@ -69,10 +69,11 @@ def test_dropped_connection_is_not_no_data(web):
     assert list(failures) == ["stock_flows"] and not isinstance(failures["stock_flows"], NoData)
 
 
-def test_count_mismatch_drops_names(web):
+def test_count_mismatch_drops_names(web, capsys):
     changed = (FIXTURES / "twse_market.json").read_bytes().replace(b"354(11)", b"354(12)")
     limits = collect(DAY, web(MI_INDEX=changed))[0]["twse_limits"]
     assert (limits["up"], limits["up_names"]) == (12, []) and len(limits["down_names"]) == 2
+    assert "漲停名單家數不符：算出 11 家，官方 12 家" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("day, closed", [((2027, 1, 1), True), ((2027, 2, 2), True), ((2027, 1, 4), False), ((2027, 2, 1), False), ((2027, 1, 5), False)])
@@ -196,3 +197,60 @@ def test_future_price_without_day_trades_is_no_data(web):
     head = (FIXTURES / "taifex_price.csv").read_bytes().split(b"\r\n")[0].decode("cp950")
     reply = (head + "\r\n2026/12/14,TX,202612,1,1,1,1,-5,-0.10%,9,1,1,1,1,1,1,,盤後,,").encode("cp950")
     assert isinstance(collect(DAY, web(futDataDown=reply))[1]["future_price"], NoData)
+
+
+def test_tpex_ex_dividend_locked_limits(web):
+    """上櫃除權息股票沒有漲跌數字，改看收盤只剩一邊掛單來辨識漲跌停。"""
+    import json
+    quotes = json.loads((FIXTURES / "tpex_quotes.json").read_bytes())
+    summary = json.loads((FIXTURES / "tpex_summary.json").read_bytes())
+    untraded = [r for r in quotes["tables"][0]["data"] if len(r[0]) == 4 and r[0][0] != "0" and r[3] == "---"]
+    up_row, down_row, normal_row = untraded[:3]
+    up_row[1], up_row[2], up_row[3] = "除息漲停股", "50.00", "除息"
+    up_row[10], up_row[11], up_row[12], up_row[13] = "50.00", "120", "0.00", "0"
+    down_row[1], down_row[2], down_row[3] = "除權跌停股", "40.00", "除權"
+    down_row[10], down_row[11], down_row[12], down_row[13] = "---", "0", "40.00", "85"
+    normal_row[1], normal_row[2], normal_row[3] = "除權息正常股", "30.00", "除權息"
+    normal_row[10], normal_row[11], normal_row[12], normal_row[13] = "29.95", "10", "30.00", "5"
+    head = summary["tables"][0]
+    for field in ("漲停家數", "跌停家數"):
+        i = head["fields"].index(field)
+        head["data"][0][i] = str(int(head["data"][0][i]) + 1)
+    report, failures = collect(DAY, web(otc=json.dumps(quotes).encode(), highlight=json.dumps(summary).encode()))
+    assert failures == {}
+    assert len(report["tpex_limits"]["up_names"]) == 22 and "除息漲停股" in report["tpex_limits"]["up_names"]
+    assert len(report["tpex_limits"]["down_names"]) == 6 and "除權跌停股" in report["tpex_limits"]["down_names"]
+    assert "除權息正常股" not in report["tpex_limits"]["up_names"] + report["tpex_limits"]["down_names"]
+
+
+def test_twse_tdr_excluded_from_limits(web):
+    """4 碼存託憑證（91xx）漲跌停不算在官方一般股票家數裡，不能混進名單害整份名單被清掉。"""
+    import json
+    reply = json.loads((FIXTURES / "twse_market.json").read_bytes())
+    rows = next(t["data"] for t in reply["tables"] if "每日收盤行情" in (t.get("title") or ""))
+    by_code = {r[0]: r for r in rows}
+    by_code["9105"][8:11] = ["6.60", "<p style= color:red>+</p>", "0.60"]
+    by_code["9103"][8:11] = ["4.50", "<p style= color:green>-</p>", "0.50"]
+    by_code["9110"][8:14] = ["2.20", "<p>X</p>", "0.00", "2.20", "10", "--"]
+    report, failures = collect(DAY, web(MI_INDEX=json.dumps(reply).encode()))
+    assert failures == {}
+    assert len(report["twse_limits"]["up_names"]) == 11
+    assert len(report["twse_limits"]["down_names"]) == 2
+    assert not {"泰金寶-DR", "越南控-DR"} & set(report["twse_limits"]["up_names"])
+    assert "美德醫療-DR" not in report["twse_limits"]["down_names"]
+
+
+def test_tpex_highlight_preserved_when_otc_fails(web):
+    """上櫃收盤行情失敗時，櫃買指數和官方漲跌停家數仍要保留。"""
+    report, failures = collect(DAY, web(otc=TimeoutError()))
+    assert report["otc"] == {"price": 286.98, "change": -3.72, "pct": -1.28}
+    assert report["tpex_limits"] == {"up": 21, "down": 5, "up_names": [], "down_names": []}
+    assert list(failures) == ["tpex_quotes"] and isinstance(failures["tpex_quotes"], TimeoutError)
+
+
+def test_option_flows_ignores_other_commodities(web):
+    text = (FIXTURES / "taifex_options.csv").read_bytes().decode("cp950")
+    head, *rows = text.strip().split("\r\n")
+    other = [r.replace("臺指選擇權", "電子選擇權").replace(",5243,", ",99999,") for r in rows]
+    reply = "\r\n".join([head, *rows, *other]).encode("cp950")
+    assert collect(DAY, web(optContractsDateDown=reply))[0]["flows"]["option"] == [5243, -5094, 7263]

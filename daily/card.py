@@ -1,8 +1,10 @@
 """把一份日報變成圖和 Discord 訊息。"""
 import json
+import math
 import re
 import time
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 import requests
 from playwright.sync_api import sync_playwright
@@ -34,8 +36,9 @@ th { text-align: left; font-weight: 400; white-space: nowrap; }
 thead th { color: #a3abb5; font-size: 18px; }
 td, thead th + th { text-align: right; }
 td { font-size: 21px; font-weight: 700; padding: 4px 0; white-space: nowrap; }
-.pos { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
+.pos { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 2px; }
 .pos b { display: block; font-size: 34px; line-height: 1.3; }
+.pos svg { flex-shrink: 0; }
 svg { display: block; overflow: visible; }
 """
 
@@ -62,7 +65,9 @@ def line_chart(y: list[int]) -> str:
 
 
 def contracts(v: int) -> str:
-    return f"{abs(v) / 1e4:.1f} 萬口" if abs(v) >= 1e4 else f"{abs(v):,} 口"
+    if abs(v) >= 10_000:
+        return f"{(Decimal(abs(v)) / Decimal(10_000)).quantize(Decimal('0.1'), ROUND_HALF_UP)} 萬口"
+    return f"{abs(v):,} 口"
 
 
 def side(v: int) -> str:
@@ -178,22 +183,41 @@ def alert(text: str) -> dict:
     return {"username": "台股日報", "content": text, "allowed_mentions": {"parse": []}}
 
 
+def _retry_after(r, fallback: float) -> float:
+    headers = getattr(r, "headers", None) or {}
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if raw is None:
+        return fallback
+    try:
+        sec = float(raw)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(sec) or sec < 0:
+        return fallback
+    return min(sec, 60.0)
+
+
 def send(url: str, payload: dict, image: bytes | None) -> None:
     files = {"payload_json": (None, json.dumps(payload), "application/json")}
     if image:
         files["files[0]"] = ("daily.png", image, "image/png")
     for wait in (5, 20, 0):
+        delay = wait
         try:
             r = requests.post(url, params={"wait": "true", "with_components": "true"}, files=files, timeout=30)
             if r.ok:
                 return
             problem = f"Discord 回應 {r.status_code}"
-            if r.status_code != 429 and r.status_code < 500:
+            if r.status_code == 429:
+                if wait:
+                    delay = _retry_after(r, wait)
+            elif r.status_code < 500:
                 break
         except requests.ReadTimeout:
             problem = "ReadTimeout"
             break  # 可能已經送到了，馬上重送會變成好幾則
         except requests.RequestException as e:
             problem = type(e).__name__  # 例外的訊息裡有 webhook 網址，不能印
-        time.sleep(wait)
+        if delay:
+            time.sleep(delay)
     raise RuntimeError(f"推播失敗：{problem}")

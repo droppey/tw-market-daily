@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import sys
 import time
 import zipfile
 from collections.abc import Callable
@@ -68,18 +69,39 @@ def limit(ref: Decimal, up: bool) -> Decimal:
     return (raw / tick).to_integral_value(ROUND_FLOOR if up else ROUND_CEILING) * tick
 
 
-def _limits(stocks: list[tuple[str, str, str, Decimal]], up: int, down: int, names: dict[bool, list[str]]) -> dict:
+def _is_ordinary(code: str) -> bool:
+    code = code.strip()
+    return len(code) == 4 and code[0] != "0" and not code.startswith("91")  # 只算一般股票，不算 ETF、權證、TDR
+
+
+def _is_number(s: str) -> bool:
+    return s.strip().lstrip("+-").replace(".", "").replace(",", "").isdigit()
+
+
+def _empty_quote(price: str) -> bool:
+    p = price.strip()
+    return not _is_number(p) or _n(p) == 0
+
+
+def _limits(stocks: list[tuple[str, str, str, Decimal]], up: int, down: int, names: dict[bool, list[str]], market: str = "") -> dict:
     """stocks 是（代號, 名稱, 收盤, 漲跌）。names 是不用算就知道的漲停（True）和跌停（False）。
     家數用官方的；名單對不上官方家數，就不列名單。"""
     for code, name, close, change in stocks:
-        if len(code) != 4 or code[0] == "0" or not change:  # 只算一般股票，不算 ETF、權證
+        if not _is_ordinary(code) or not change:
             continue
         rising = change > 0
         if _n(close) == limit(_n(close) - change, rising):
             names[rising].append(name.strip())
+
+    def checked(label: str, found: list[str], official: int) -> list[str]:
+        if len(found) != official:
+            print(f"{market}{label}名單家數不符：算出 {len(found)} 家，官方 {official} 家", file=sys.stderr)
+            return []
+        return found
+
     return {"up": up, "down": down,
-            "up_names": names[True] if len(names[True]) == up else [],
-            "down_names": names[False] if len(names[False]) == down else []}
+            "up_names": checked("漲停", names[True], up),
+            "down_names": checked("跌停", names[False], down)}
 
 
 def _twse_market(day: date, get: Get) -> dict:
@@ -95,10 +117,10 @@ def _twse_market(day: date, get: Get) -> dict:
 
     index = next(r for r in find("價格指數(臺灣證券交易所)") if r["指數"] == "發行量加權股價指數")
     quotes = find("每日收盤行情")
-    up, down = (int(r["股票"].split("(")[1].rstrip(")").replace(",", "")) for r in find("漲跌證券數合計")[:2])
+    up, down = (int(r["股票"].split("(")[1].strip().rstrip(")").replace(",", "")) for r in find("漲跌證券數合計")[:2])
     stocks = [(r["證券代號"], r["證券名稱"], r["收盤價"], sign(r) * _n(r["漲跌價差"])) for r in quotes if sign(r)]
     # 不比價的股票沒有參考價，改看收盤時是不是只剩一邊掛單
-    unpriced = [r for r in quotes if sign(r) is None and len(r["證券代號"]) == 4 and r["證券代號"][0] != "0"]
+    unpriced = [r for r in quotes if sign(r) is None and _is_ordinary(r["證券代號"])]
     locked = {rising: [r["證券名稱"].strip() for r in unpriced if r[empty] == "--" and r[other] == r["收盤價"] != "--"]
               for rising, empty, other in ((True, "最後揭示賣價", "最後揭示買價"), (False, "最後揭示買價", "最後揭示賣價"))}
 
@@ -109,7 +131,7 @@ def _twse_market(day: date, get: Get) -> dict:
     pct = index["漲跌百分比(%)"].strip()  # 漲跌不到 0.005% 時證交所給 "--"
     pct = _n(pct) if pct != "--" else _rounded(change / (price - change) * 100, "0.01")
     return {"taiex": {"price": float(price), "change": float(change), "pct": float(pct)},
-            "twse_limits": _limits(stocks, up, down, locked),
+            "twse_limits": _limits(stocks, up, down, locked, "上市"),
             "ranks": {"value": top("成交金額"), "volume": top("成交股數")}}
 
 
@@ -130,14 +152,32 @@ def _stock_flows(day: date, get: Get) -> dict:
     return {"stock": [int(_rounded(v, "1")) for v in values]}
 
 
-def _tpex_market(day: date, get: Get) -> dict:
+def _tpex_summary(day: date, get: Get) -> dict:
     s = _rows(_json(get(f"{TPEX}/highlight?date={day:%Y/%m/%d}&response=json"), day)["tables"][0])[0]
-    quotes = _rows(_json(get(f"{TPEX}/otc?date={day:%Y/%m/%d}&type=EW&response=json"), day)["tables"][0])
-    stocks = [(r["代號"], r["名稱"], r["收盤"], _n(r["漲跌"])) for r in quotes
-              if r["漲跌"].strip().lstrip("+-").replace(".", "").replace(",", "").isdigit()]  # 沒成交是 ---，除權息是文字
     price, change = _n(s["收市指數"]), _n(s["指數漲跌"])
+    up, down = int(_n(s["漲停家數"])), int(_n(s["跌停家數"]))
     return {"otc": {"price": float(price), "change": float(change), "pct": float(_rounded(change / (price - change) * 100, "0.01"))},
-            "tpex_limits": _limits(stocks, int(_n(s["漲停家數"])), int(_n(s["跌停家數"])), {True: [], False: []})}
+            "tpex_limits": {"up": up, "down": down, "up_names": [], "down_names": []}}
+
+
+def _tpex_limits(up: int, down: int, day: date, get: Get) -> dict:
+    quotes = _rows(_json(get(f"{TPEX}/otc?date={day:%Y/%m/%d}&type=EW&response=json"), day)["tables"][0])
+    stocks = [(r["代號"], r["名稱"], r["收盤"], _n(r["漲跌"])) for r in quotes if _is_number(r["漲跌"])]  # 沒成交是 ---，除權息是文字
+    # 除權息等沒有漲跌數字的股票，改看收盤時是不是只剩一邊掛單
+    unpriced = [r for r in quotes if not _is_number(r["漲跌"]) and _is_ordinary(r["代號"]) and not _empty_quote(r["收盤"])]
+    locked = {
+        rising: [
+            r["名稱"].strip() for r in unpriced
+            if (_empty_quote(r[empty]) or r.get(empty_qty, "").strip() == "0")
+            and not _empty_quote(r[other]) and r.get(other_qty, "").strip() != "0"
+            and _n(r[other]) == _n(r["收盤"])
+        ]
+        for rising, empty, empty_qty, other, other_qty in (
+            (True, "最後賣價", "最後賣量<br>(張數)", "最後買價", "最後買量<br>(張數)"),
+            (False, "最後買價", "最後買量<br>(張數)", "最後賣價", "最後賣量<br>(張數)"),
+        )
+    }
+    return _limits(stocks, up, down, locked, "上櫃")
 
 
 def _is_month(contract: str) -> bool:
@@ -149,7 +189,7 @@ def _future_price(day: date, get: Get) -> dict:
     traded = [r for r in rows if r["交易時段"] == "一般" and _is_month(r["到期月份(週別)"].strip()) and _n(r["成交量"]) > 0]
     if not traded:
         raise NoData("日盤沒有月契約成交")
-    r = min(traded, key=lambda r: r["到期月份(週別)"])
+    r = min(traded, key=lambda r: r["到期月份(週別)"].strip())
     return {"month": r["到期月份(週別)"].strip(), "price": int(_n(r["收盤價"])), "change": int(_n(r["漲跌價"])),
             "pct": float(_n(r["漲跌%"].rstrip("%")))}
 
@@ -190,7 +230,7 @@ def _future_flows(day: date, get: Get) -> dict:
 def _option_flows(day: date, get: Get) -> dict:
     # 查單日沒資料時期交所回網頁而不是 CSV，查一段期間才分得出「還沒公布」和「壞掉」
     rows = _taifex(get, "optContractsDateDown", day - timedelta(days=14), day, commodityId="TXO")
-    return {"option": _net([r for r in rows if r["日期"] == f"{day:%Y/%m/%d}"], "多空交易口數淨額")}
+    return {"option": _net([r for r in rows if r["日期"] == f"{day:%Y/%m/%d}" and r["商品名稱"].strip() == "臺指選擇權"], "多空交易口數淨額")}
 
 
 def collect(day: date, get: Get = net.get) -> tuple[dict, dict[str, Exception]]:
@@ -207,7 +247,11 @@ def collect(day: date, get: Get = net.get) -> tuple[dict, dict[str, Exception]]:
             failures[name] = e
 
     twse = attempt("twse_market", _twse_market) or {}
-    tpex = attempt("tpex_market", _tpex_market) or {}
+    tpex = attempt("tpex_market", _tpex_summary) or {}
+    if tpex:
+        lim = tpex["tpex_limits"]
+        if detailed := attempt("tpex_quotes", _tpex_limits, lim["up"], lim["down"]):
+            tpex["tpex_limits"] = detailed
     futures = attempt("future_flows", _future_flows) or {}
     report = {
         "date": day.isoformat(),
